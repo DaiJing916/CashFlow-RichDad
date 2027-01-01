@@ -186,6 +186,10 @@ function normalizeHolding(raw) {
     date,
     shares,
     costCents,
+    dividendEventId:
+      raw.dividendEventId && String(raw.dividendEventId).trim()
+        ? String(raw.dividendEventId).trim()
+        : null,
     note: typeof raw.note === 'string' ? raw.note.slice(0, 200) : '',
     createdAt: raw.createdAt || new Date().toISOString(),
     updatedAt: raw.updatedAt || new Date().toISOString(),
@@ -210,6 +214,15 @@ function normalizeDividendEvent(raw) {
 
   const perShareYuan = roundTo(perShareRaw, 6);
   const status = raw.status === 'confirmed' || raw.status === 'ignored' ? raw.status : 'pending';
+  const confirmedSharesRaw = raw.confirmedShares;
+  const confirmedShares =
+    confirmedSharesRaw !== null &&
+    confirmedSharesRaw !== undefined &&
+    confirmedSharesRaw !== '' &&
+    Number.isFinite(Number(confirmedSharesRaw)) &&
+    Number(confirmedSharesRaw) >= 0
+      ? roundTo(Number(confirmedSharesRaw), 4)
+      : null;
   return {
     id,
     assetCode,
@@ -228,6 +241,7 @@ function normalizeDividendEvent(raw) {
       raw.confirmedRecordId && String(raw.confirmedRecordId).trim()
         ? String(raw.confirmedRecordId).trim()
         : null,
+    confirmedShares,
     createdAt: raw.createdAt || new Date().toISOString(),
   };
 }

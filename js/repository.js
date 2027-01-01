@@ -15,7 +15,15 @@ import {
   formatDateYMD,
   isValidDateStr,
 } from './date.js';
-import { roundShares, roundPerShare, matchPendingDividends } from './dividend-engine.js';
+import {
+  roundShares,
+  roundPerShare,
+  getSharesAsOfDate,
+  findMatchingSourceForEvent,
+  matchPendingDividends,
+  matchZeroSharePendingDividends,
+  matchChangedConfirmedDividends,
+} from './dividend-engine.js';
 
 export function createLocalStorageAdapter() {
   return {
@@ -251,9 +259,15 @@ export function saveRecord(payload) {
 
 export function deleteRecord(recordId) {
   const state = getState();
-  const prev = state.records.length;
+  const target = state.records.find((r) => r.id === recordId);
+  if (!target) throw new Error('记录不存在');
   state.records = state.records.filter((r) => r.id !== recordId);
-  if (state.records.length === prev) throw new Error('记录不存在');
+  state.dividendEvents = state.dividendEvents.map((ev) => {
+    if (ev.confirmedRecordId === recordId || (target.dividendEventId && ev.id === target.dividendEventId)) {
+      return { ...ev, status: 'pending', confirmedRecordId: null, confirmedShares: null };
+    }
+    return ev;
+  });
   saveState(state);
   return true;
 }
@@ -349,6 +363,7 @@ export function saveDividendEvent(payload) {
           : `每份派 ¥${perShareYuan}`,
     status: 'pending',
     confirmedRecordId: null,
+    confirmedShares: null,
     createdAt: new Date().toISOString(),
   };
 
@@ -397,6 +412,8 @@ export function confirmDividendEvent(eventId, { sourceId, amountCents, payDate, 
   };
   state.records.push(rec);
 
+  const confirmedShares = getSharesAsOfDate(state.holdings, src.id, ev.recordDate, ev.id);
+
   let reinvestHolding = null;
   const safeReinvest = roundShares(reinvestShares);
   if (safeReinvest > 0) {
@@ -407,6 +424,7 @@ export function confirmDividendEvent(eventId, { sourceId, amountCents, payDate, 
       date,
       shares: safeReinvest,
       costCents: roundedAmount,
+      dividendEventId: ev.id,
       note: `分红再投资（${ev.recordDate} 登记）`,
       createdAt: now,
       updatedAt: now,
@@ -414,9 +432,75 @@ export function confirmDividendEvent(eventId, { sourceId, amountCents, payDate, 
     state.holdings.push(reinvestHolding);
   }
 
-  state.dividendEvents[idx] = { ...ev, sourceId: src.id, status: 'confirmed', confirmedRecordId: rec.id };
+  state.dividendEvents[idx] = {
+    ...ev,
+    sourceId: src.id,
+    status: 'confirmed',
+    confirmedRecordId: rec.id,
+    confirmedShares,
+  };
   saveState(state);
   return { record: rec, reinvestHolding, event: state.dividendEvents[idx] };
+}
+
+export function recalculateConfirmedDividend(eventId, { amountCents, keepOriginal = false } = {}) {
+  const state = getState();
+  const idx = state.dividendEvents.findIndex((ev) => ev.id === eventId);
+  if (idx === -1) throw new Error('分红公告不存在');
+  const ev = state.dividendEvents[idx];
+  if (ev.status !== 'confirmed') throw new Error('该公告尚未确认入账');
+
+  const source = findMatchingSourceForEvent(ev, state.sources);
+  if (!source) throw new Error('未找到对应的收入来源');
+  const recIdx = state.records.findIndex((r) => r.id === ev.confirmedRecordId || r.dividendEventId === ev.id);
+  if (recIdx === -1) throw new Error('未找到关联的到账记录');
+
+  const currentShares = getSharesAsOfDate(state.holdings, source.id, ev.recordDate, ev.id);
+  if (keepOriginal) {
+    state.dividendEvents[idx] = { ...ev, confirmedShares: currentShares };
+    saveState(state);
+    return { record: state.records[recIdx], event: state.dividendEvents[idx] };
+  }
+
+  const nextAmountCents =
+    amountCents !== undefined && amountCents !== null
+      ? Math.round(Number(amountCents))
+      : Math.round(currentShares * ev.perShareYuan * 100);
+  if (!Number.isFinite(nextAmountCents) || nextAmountCents <= 0) {
+    throw new Error('当前登记日持仓估算金额为 0，请撤销该笔入账或手动输入金额');
+  }
+
+  const now = new Date().toISOString();
+  state.records[recIdx] = {
+    ...state.records[recIdx],
+    amountCents: nextAmountCents,
+    originalAmountCents: nextAmountCents,
+    updatedAt: now,
+  };
+  state.dividendEvents[idx] = { ...ev, sourceId: source.id, confirmedShares: currentShares };
+  saveState(state);
+  return { record: state.records[recIdx], event: state.dividendEvents[idx] };
+}
+
+export function reopenDividendEvent(eventId) {
+  const state = getState();
+  const idx = state.dividendEvents.findIndex((ev) => ev.id === eventId);
+  if (idx === -1) throw new Error('分红公告不存在');
+  const ev = state.dividendEvents[idx];
+  if (ev.status === 'confirmed') {
+    state.records = state.records.filter(
+      (r) => !(r.id === ev.confirmedRecordId || r.dividendEventId === ev.id)
+    );
+    state.holdings = state.holdings.filter((h) => h.dividendEventId !== ev.id);
+  }
+  state.dividendEvents[idx] = {
+    ...ev,
+    status: 'pending',
+    confirmedRecordId: null,
+    confirmedShares: null,
+  };
+  saveState(state);
+  return state.dividendEvents[idx];
 }
 
 export function importDividendAnnouncementsJson(jsonString) {
@@ -462,6 +546,7 @@ export function importDividendAnnouncementsJson(jsonString) {
           : `每份派 ¥${perShareYuan}`,
       status: 'pending',
       confirmedRecordId: null,
+      confirmedShares: null,
       createdAt: new Date().toISOString(),
     };
     const key = divKey(ev);
@@ -477,7 +562,18 @@ export function importDividendAnnouncementsJson(jsonString) {
     sources: saved.sources,
     holdings: saved.holdings,
   }).length;
-  return { addedCount, skippedCount, pendingMatchedCount };
+  const filteredZeroCount = matchZeroSharePendingDividends({
+    dividendEvents: saved.dividendEvents,
+    sources: saved.sources,
+    holdings: saved.holdings,
+  }).length;
+  const recalcNeededCount = matchChangedConfirmedDividends({
+    dividendEvents: saved.dividendEvents,
+    sources: saved.sources,
+    holdings: saved.holdings,
+    records: saved.records,
+  }).length;
+  return { addedCount, skippedCount, pendingMatchedCount, filteredZeroCount, recalcNeededCount };
 }
 
 export function updateGoals(nextGoals) {

@@ -15,7 +15,10 @@ import {
   parsePerShareYuan,
   parseShares,
   getSharesAsOfDate,
+  findMatchingSourceForEvent,
   matchPendingDividends,
+  matchZeroSharePendingDividends,
+  matchChangedConfirmedDividends,
 } from './dividend-engine.js';
 import {
   yuanToCents,
@@ -57,8 +60,20 @@ const ui = {
   divManualBasis: 'per1',
   divManualRate: '',
   divPendingEdits: {},
+  divRecalcEdits: {},
+  showZeroShareDivs: false,
+  showDivHistory: false,
   isSyncing: false,
 };
+
+function getDividendActionCount(state, sourceId = null) {
+  const pending = matchPendingDividends(state);
+  const changed = matchChangedConfirmedDividends(state);
+  if (!sourceId) return { pending: pending.length, changed: changed.length, total: pending.length + changed.length };
+  const p = pending.filter((m) => m.source.id === sourceId).length;
+  const c = changed.filter((m) => m.source.id === sourceId).length;
+  return { pending: p, changed: c, total: p + c };
+}
 
 function esc(str) {
   return String(str ?? '')
@@ -501,6 +516,72 @@ function openRecordForm({ id = null, sourceId = '' } = {}) {
   renderForm();
 }
 
+function openDividendRecalcModal(driftedList, sourceId) {
+  if (!driftedList || !driftedList.length) return;
+  const rows = driftedList.map((m) => {
+    const diffSign = m.diffAmountCents > 0 ? '+' : '';
+    const diffCls = m.diffAmountCents >= 0 ? 'recalc-diff-pos' : 'recalc-diff-neg';
+    const prevSharesText = m.previousShares !== null ? `${formatShares(m.previousShares)} ${m.unitLabel}` : '原记录';
+    return `
+      <div class="recalc-card" style="margin-bottom:8px">
+        <div class="row-between" style="gap:8px">
+          <strong style="font-size:13.5px">${esc(m.source.name)} · ${m.event.recordDate}</strong>
+          <span style="font-size:11px;color:#9A721E;font-weight:600">${esc(m.event.displayScheme)}</span>
+        </div>
+        <div class="pi-calc num-tabular" style="margin-bottom:0">
+          ${prevSharesText}（¥${(m.previousAmountCents / 100).toFixed(2)}）→ <strong>${formatShares(m.eligibleShares)} ${m.unitLabel}</strong>（¥${(m.estimatedAmountCents / 100).toFixed(2)}）
+          ${m.eligibleShares > 0 ? `<span class="${diffCls}" style="margin-left:4px">${diffSign}¥${(m.diffAmountCents / 100).toFixed(2)}</span>` : `<span class="recalc-diff-neg" style="margin-left:4px">登记日无持仓</span>`}
+        </div>
+      </div>
+    `;
+  }).join('');
+
+  openModal(`
+    <div class="modal-header">
+      <div class="modal-title">检测到已确认分红受影响</div>
+      <button type="button" class="modal-close" data-close>×</button>
+    </div>
+    <div class="form-hint" style="margin:0 0 12px">你刚修改的持仓记录早于以下分红的权益登记日，建议同步更新对应到账金额。</div>
+    <div style="margin-bottom:14px">${rows}</div>
+    <button type="button" class="btn-primary" id="recalc-modal-apply" style="margin-bottom:8px">一键按最新份额更新</button>
+    <div class="grid-2">
+      <button type="button" class="btn-secondary btn-sm" id="recalc-modal-open">去分红中心核对</button>
+      <button type="button" class="btn-outline btn-sm" data-close>稍后处理</button>
+    </div>
+  `, {
+    onMount(box) {
+      box.querySelectorAll('[data-close]').forEach((b) => (b.onclick = closeModal));
+      box.querySelector('#recalc-modal-apply').onclick = () => {
+        let updated = 0;
+        let reopened = 0;
+        for (const item of driftedList) {
+          if (item.eligibleShares > 0) {
+            repo.recalculateConfirmedDividend(item.event.id);
+            updated += 1;
+          } else {
+            repo.reopenDividendEvent(item.event.id);
+            reopened += 1;
+          }
+        }
+        ui.divRecalcEdits = {};
+        ui.divPendingEdits = {};
+        closeModal();
+        const parts = [];
+        if (updated > 0) parts.push(`更新 ${updated} 笔`);
+        if (reopened > 0) parts.push(`撤销 ${reopened} 笔无持仓分红`);
+        showToast(`已重算分红：${parts.join('，')}`);
+        render();
+      };
+      box.querySelector('#recalc-modal-open').onclick = () => {
+        closeModal();
+        ui.subView = { name: 'dividend-center', sourceId };
+        render();
+        window.scrollTo(0, 0);
+      };
+    },
+  });
+}
+
 function openHoldingForm({ id = null, sourceId = '' } = {}) {
   const existing = id ? repo.getHoldingById(id) : null;
   const today = todayStr();
@@ -547,7 +628,7 @@ function openHoldingForm({ id = null, sourceId = '' } = {}) {
         </div>
         ${unitPrice ? `<div class="form-hint" style="margin:-8px 0 12px">${unitPrice}</div>` : ''}
         <div class="form-group">
-          <div class="form-label">确认日期（登记日 ≤ 此日期计入分红）</div>
+          <div class="form-label">确认日期（此日期 ≤ 权益登记日即计入分红）</div>
           <button type="button" class="picker-field" id="hf-date-btn">
             <span class="num-tabular">📅 ${esc(date)}</span>
             <span style="font-size:12.5px;color:var(--primary)">选择 ›</span>
@@ -583,14 +664,31 @@ function openHoldingForm({ id = null, sourceId = '' } = {}) {
           capture();
           openCalendarModal({ value: date, onSelect: (d) => { date = d; renderForm(); } });
         };
+        const afterHoldingMutation = (fallbackToast) => {
+          ui.divPendingEdits = {};
+          ui.divRecalcEdits = {};
+          const nextState = repo.getState();
+          const drifted = matchChangedConfirmedDividends(nextState).filter((m) => m.source.id === pickedSourceId);
+          const nextPending = matchPendingDividends(nextState).filter((m) => m.source.id === pickedSourceId).length;
+          closeModal();
+          render();
+          if (drifted.length > 0) {
+            openDividendRecalcModal(drifted, pickedSourceId);
+          } else if (nextPending > prevPendingCount) {
+            showToast(`已保存持仓，新匹配到 ${nextPending - prevPendingCount} 笔待确认分红`);
+          } else {
+            showToast(fallbackToast);
+          }
+        };
+        const prevPendingCount = pickedSourceId
+          ? matchPendingDividends(repo.getState()).filter((m) => m.source.id === pickedSourceId).length
+          : 0;
         const delBtn = box.querySelector('#hf-delete');
         if (delBtn) {
           delBtn.onclick = () => {
             if (!window.confirm('确定删除此条持仓记录吗？会重新计算份额与历史分红。')) return;
             repo.deleteHolding(existing.id);
-            closeModal();
-            showToast('已删除');
-            render();
+            afterHoldingMutation('已删除');
           };
         }
         form.onsubmit = (e) => {
@@ -605,9 +703,7 @@ function openHoldingForm({ id = null, sourceId = '' } = {}) {
           }
           try {
             repo.saveHolding({ id: existing ? existing.id : undefined, sourceId: pickedSourceId, type, shares: parsedShares, costCents, date, note });
-            closeModal();
-            showToast(existing ? '已保存' : '已记录持仓');
-            render();
+            afterHoldingMutation(existing ? '已保存' : '已记录持仓');
           } catch (err) {
             showToast(err.message || '保存失败');
           }
@@ -649,10 +745,11 @@ function isDemoState(state) {
 
 // --- Views ---
 function renderDashboard(state) {
-  const { sources, records, holdings, dividendEvents, categories, goals, settings } = state;
+  const { sources, records, categories, goals, settings } = state;
   const masked = Boolean(settings.privacyMode);
   const summary = computeFreedomSummary({ records, goals, activeGoalTierId: settings.activeGoalTierId, progressMode: settings.progressMode });
-  const pendingCount = matchPendingDividends({ dividendEvents, sources, holdings }).length;
+  const divActions = getDividendActionCount(state);
+  const pendingCount = divActions.total;
   const srcMap = new Map(sources.map((s) => [s.id, s]));
   const catMap = new Map(categories.map((c) => [c.id, c]));
   const recent = repo.listRecords({ limit: 5 });
@@ -740,11 +837,11 @@ function renderDashboard(state) {
           <div class="row-center flex-1">
             <span class="pb-icon">✨</span>
             <div class="flex-1">
-              <div class="pb-title">发现 ${pendingCount} 笔分红待确认入账</div>
-              <div class="pb-sub">已按登记日持仓份额自动核算，点击确认</div>
+              <div class="pb-title">${divActions.changed > 0 && divActions.pending > 0 ? `有 ${divActions.changed} 笔分红需重算 · ${divActions.pending} 笔待确认` : divActions.changed > 0 ? `持仓变动：${divActions.changed} 笔已确认分红待重算` : `发现 ${divActions.pending} 笔分红待确认入账`}</div>
+              <div class="pb-sub">${divActions.changed > 0 ? '检测到补录或修改了历史持仓，点击核对金额' : '已按登记日持仓份额自动核算，点击确认'}</div>
             </div>
           </div>
-          <span class="pb-link">去确认 ›</span>
+          <span class="pb-link">${divActions.changed > 0 ? '去核对 ›' : '去确认 ›'}</span>
         </button>
       ` : ''}
 
@@ -794,11 +891,11 @@ function renderDashboard(state) {
 }
 
 function renderSources(state) {
-  const { sources, records, holdings, dividendEvents, categories, settings } = state;
+  const { sources, records, holdings, categories, settings } = state;
   const masked = Boolean(settings.privacyMode);
   const catMap = new Map(categories.map((c) => [c.id, c]));
   const { items, summary } = computeSourceMetrics(sources, records, undefined, holdings);
-  const pendingCount = matchPendingDividends({ dividendEvents, sources, holdings }).length;
+  const pendingCount = getDividendActionCount(state).total;
 
   const display = items
     .filter((i) => (ui.srcStatus === 'all' || i.status === ui.srcStatus) && (ui.srcCat === 'all' || i.categoryId === ui.srcCat))
@@ -911,11 +1008,7 @@ function renderSourceDetail(state) {
   const hlds = repo.listHoldings(found.id);
   const showHoldings = found.assetType !== 'none' || found.hasHoldings;
   const activeTab = showHoldings ? ui.subView.tab || 'records' : 'records';
-  const pendingCount = matchPendingDividends({
-    dividendEvents: state.dividendEvents,
-    sources: state.sources,
-    holdings: state.holdings,
-  }).filter((m) => m.source.id === found.id).length;
+  const pendingCount = getDividendActionCount(state, found.id).total;
 
   return `
     <div class="sub-topbar">
@@ -1084,9 +1177,19 @@ function renderRecordsView(state) {
 function renderDividendCenter(state) {
   const sources = [...state.sources].sort((a, b) => (a.assetType !== 'none' ? -1 : 1) - (b.assetType !== 'none' ? -1 : 1));
   if (!ui.divManualSourceId && sources.length > 0) ui.divManualSourceId = sources[0].id;
-  const matchedAll = matchPendingDividends({ dividendEvents: state.dividendEvents, sources: state.sources, holdings: state.holdings });
   const filterSrc = ui.subView.sourceId || '';
+  const changedAll = matchChangedConfirmedDividends(state);
+  const changedConfirmed = filterSrc ? changedAll.filter((m) => m.source.id === filterSrc) : changedAll;
+  const matchedAll = matchPendingDividends(state);
   const matched = filterSrc ? matchedAll.filter((m) => m.source.id === filterSrc) : matchedAll;
+  const zeroAll = matchZeroSharePendingDividends(state);
+  const zeroSharePending = filterSrc ? zeroAll.filter((m) => m.source.id === filterSrc) : zeroAll;
+  const recMap = new Map(state.records.map((r) => [r.id, r]));
+  const historyEvents = state.dividendEvents
+    .filter((ev) => ev && (ev.status === 'confirmed' || ev.status === 'ignored'))
+    .map((ev) => ({ ev, source: findMatchingSourceForEvent(ev, state.sources), record: recMap.get(ev.confirmedRecordId) || null }))
+    .filter((item) => item.source && (!filterSrc || item.source.id === filterSrc))
+    .sort((a, b) => String(b.ev.payDate || b.ev.recordDate).localeCompare(String(a.ev.payDate || a.ev.recordDate)));
 
   const manualSrc = sources.find((s) => s.id === ui.divManualSourceId);
   const manualUnit = getAssetTypeMeta(manualSrc ? manualSrc.assetType : 'none').unit;
@@ -1102,9 +1205,54 @@ function renderDividendCenter(state) {
       <div class="sub-right-spacer"></div>
     </div>
     <div class="page-content-sub">
+      ${changedConfirmed.length > 0 ? `
+        <div class="card">
+          <div class="section-header">
+            <div><div class="section-title">持仓变动 · 需重算分红</div><div class="section-subtitle">补录/修改历史持仓影响了已入账分红</div></div>
+            <span class="pill pill-gold num-tabular">${changedConfirmed.length} 笔</span>
+          </div>
+          ${changedConfirmed.map((m) => {
+            const editVal = ui.divRecalcEdits[m.event.id] !== undefined
+              ? ui.divRecalcEdits[m.event.id]
+              : (m.estimatedAmountCents > 0 ? centsToYuanInput(m.estimatedAmountCents) : '');
+            const diffSign = m.diffAmountCents > 0 ? '+' : '';
+            const diffCls = m.diffAmountCents >= 0 ? 'recalc-diff-pos' : 'recalc-diff-neg';
+            const prevSharesLabel = m.previousShares !== null ? `${formatShares(m.previousShares)} ${m.unitLabel}` : '原入账';
+            return `
+              <div class="recalc-card" data-recalccard="${m.event.id}">
+                <div class="row-between" style="gap:8px">
+                  <div class="row-center" style="gap:6px;min-width:0"><strong class="ellipsis" style="font-size:15px">${esc(m.source.name)}</strong>${m.source.assetCode ? `<span class="pill pill-emerald num-tabular">${esc(m.source.assetCode)}</span>` : ''}</div>
+                  <span style="font-size:11.5px;color:#9A721E;font-weight:600;flex-shrink:0">${esc(m.event.displayScheme)}</span>
+                </div>
+                <div class="num-tabular" style="font-size:11.5px;color:var(--text-muted);margin-top:4px">登记日 ${m.event.recordDate} · 原到账 ¥${(m.previousAmountCents / 100).toFixed(2)}</div>
+                <div class="pi-calc num-tabular">
+                  ${prevSharesLabel} → 最新 <strong>${formatShares(m.eligibleShares)} ${m.unitLabel}</strong> × ¥${formatPerShare(m.perShareYuan)} = <strong>¥${(m.estimatedAmountCents / 100).toFixed(2)}</strong>
+                  ${m.eligibleShares > 0 ? `<span class="${diffCls}" style="margin-left:4px">(${diffSign}¥${(m.diffAmountCents / 100).toFixed(2)})</span>` : `<span class="recalc-diff-neg" style="margin-left:4px">登记日持仓为 0</span>`}
+                </div>
+                ${m.eligibleShares > 0 ? `
+                  <div style="margin-bottom:10px">
+                    <div style="font-size:11px;color:var(--text-sub);margin-bottom:3px">更新后实到金额(¥)</div>
+                    <input class="form-input num-tabular" style="height:36px;font-size:14px" type="number" step="0.01" data-ramt="${m.event.id}" value="${esc(editVal)}" />
+                  </div>
+                  <div class="grid-2">
+                    <button type="button" class="btn-outline btn-sm" data-rkeep="${m.event.id}">保持原金额</button>
+                    <button type="button" class="btn-primary btn-sm" data-rupdate="${m.event.id}">更新到账金额</button>
+                  </div>
+                ` : `
+                  <div class="grid-2">
+                    <button type="button" class="btn-outline btn-sm" data-rkeep="${m.event.id}">保留原记录</button>
+                    <button type="button" class="btn-danger-soft btn-sm" data-rreopen="${m.event.id}">撤销该笔入账</button>
+                  </div>
+                `}
+              </div>
+            `;
+          }).join('')}
+        </div>
+      ` : ''}
+
       <div class="card">
         <div class="section-header">
-          <div><div class="section-title">待确认分红</div><div class="section-subtitle">按权益登记日持仓份额自动估算</div></div>
+          <div><div class="section-title">待确认分红</div><div class="section-subtitle">仅展示登记日持有份额的公告</div></div>
           <span class="pill pill-gold num-tabular">${matched.length} 笔</span>
         </div>
         ${matched.length > 0 ? matched.map((m) => {
@@ -1131,6 +1279,25 @@ function renderDividendCenter(state) {
             </div>
           `;
         }).join('') : `<div class="mini-empty">暂无待确认的分红公告。可在下方录入一条公告自动算钱，或配置线上同步自动获取。</div>`}
+        ${zeroSharePending.length > 0 ? `
+          <div class="zero-hint-bar">
+            <span>已自动隐藏 ${zeroSharePending.length} 条登记日无持仓的历史公告（补录更早持仓后会自动匹配）</span>
+            <button type="button" class="zero-hint-toggle" id="div-toggle-zero">${ui.showZeroShareDivs ? '收起' : '查看'}</button>
+          </div>
+          ${ui.showZeroShareDivs ? `
+            <div style="margin-top:8px">
+              ${zeroSharePending.map((m) => `
+                <div class="div-history-row">
+                  <div style="min-width:0;flex:1">
+                    <div class="ellipsis" style="font-size:13px;font-weight:600">${esc(m.source.name)} · <span class="num-tabular">${m.event.recordDate}</span></div>
+                    <div class="ellipsis" style="font-size:11.5px;color:var(--text-muted);margin-top:2px">${esc(m.event.displayScheme)} · ${m.hasAnyHoldings ? '登记日持仓 0 ' + m.unitLabel : '尚未录入持仓'}</div>
+                  </div>
+                  <button type="button" class="btn-secondary btn-sm" style="width:auto;height:30px;padding:0 10px;font-size:11.5px;flex-shrink:0" data-zero-addhld="${m.source.id}">补录持仓</button>
+                </div>
+              `).join('')}
+            </div>
+          ` : ''}
+        ` : ''}
       </div>
 
       <div class="card">
@@ -1180,6 +1347,33 @@ function renderDividendCenter(state) {
           <button type="button" class="btn-outline btn-sm" id="div-file-json">导入 JSON 文件</button>
         </div>
       </div>
+
+      ${historyEvents.length > 0 ? `
+        <div class="card">
+          <div class="row-between">
+            <div class="section-title" style="margin:0">已处理分红记录 (${historyEvents.length})</div>
+            <button type="button" class="zero-hint-toggle" id="div-toggle-history">${ui.showDivHistory ? '收起' : '展开'}</button>
+          </div>
+          ${ui.showDivHistory ? `
+            <div style="margin-top:8px">
+              ${historyEvents.map(({ ev, source, record }) => `
+                <div class="div-history-row">
+                  <div style="min-width:0;flex:1">
+                    <div class="row-center" style="gap:6px;flex-wrap:wrap">
+                      <strong class="ellipsis" style="font-size:13px">${esc(source.name)}</strong>
+                      ${ev.status === 'confirmed'
+                        ? `<span class="pill pill-emerald num-tabular" style="font-size:10.5px">已入账 ${record ? '¥' + (record.amountCents / 100).toFixed(2) : ''}</span>`
+                        : `<span class="pill" style="font-size:10.5px;background:var(--bg-soft);color:var(--text-muted)">已忽略</span>`}
+                    </div>
+                    <div class="num-tabular" style="font-size:11.5px;color:var(--text-muted);margin-top:2px">登记日 ${ev.recordDate} · ${esc(ev.displayScheme)}</div>
+                  </div>
+                  <button type="button" class="btn-outline btn-sm" style="width:auto;height:30px;padding:0 10px;font-size:11.5px;flex-shrink:0" data-hreopen="${ev.id}">${ev.status === 'confirmed' ? '撤销重算' : '恢复待确认'}</button>
+                </div>
+              `).join('')}
+            </div>
+          ` : ''}
+        </div>
+      ` : ''}
     </div>
   `;
 }
@@ -1506,6 +1700,68 @@ function bindEvents(state) {
 
   // Dividend Center
   if (ui.subView && ui.subView.name === 'dividend-center') {
+    appEl.querySelectorAll('[data-ramt]').forEach((inp) => {
+      inp.oninput = () => { ui.divRecalcEdits[inp.dataset.ramt] = inp.value; };
+    });
+    appEl.querySelectorAll('[data-rupdate]').forEach((btn) => {
+      btn.onclick = () => {
+        const id = btn.dataset.rupdate;
+        const card = btn.closest('[data-recalccard]');
+        const amtInput = card.querySelector('[data-ramt]');
+        const cents = yuanToCents(amtInput.value, { allowZero: false });
+        if (!cents) return showToast('请输入有效的更新金额');
+        try {
+          repo.recalculateConfirmedDividend(id, { amountCents: cents });
+          delete ui.divRecalcEdits[id];
+          showToast('已更新该笔分红金额');
+          render();
+        } catch (err) {
+          showToast(err.message || '更新失败');
+        }
+      };
+    });
+    appEl.querySelectorAll('[data-rkeep]').forEach((btn) => {
+      btn.onclick = () => {
+        const id = btn.dataset.rkeep;
+        try {
+          repo.recalculateConfirmedDividend(id, { keepOriginal: true });
+          delete ui.divRecalcEdits[id];
+          showToast('已保留原金额');
+          render();
+        } catch (err) {
+          showToast(err.message || '操作失败');
+        }
+      };
+    });
+    appEl.querySelectorAll('[data-rreopen]').forEach((btn) => {
+      btn.onclick = () => {
+        if (!window.confirm('撤销后将删除关联的到账记录（及再投份额），公告回到待确认列表。确定继续吗？')) return;
+        repo.reopenDividendEvent(btn.dataset.rreopen);
+        delete ui.divRecalcEdits[btn.dataset.rreopen];
+        showToast('已撤销该笔入账');
+        render();
+      };
+    });
+    const toggleZero = document.getElementById('div-toggle-zero');
+    if (toggleZero) toggleZero.onclick = () => { ui.showZeroShareDivs = !ui.showZeroShareDivs; render(); };
+    appEl.querySelectorAll('[data-zero-addhld]').forEach((btn) => {
+      btn.onclick = () => openHoldingForm({ sourceId: btn.dataset.zeroAddhld });
+    });
+    const toggleHistory = document.getElementById('div-toggle-history');
+    if (toggleHistory) toggleHistory.onclick = () => { ui.showDivHistory = !ui.showDivHistory; render(); };
+    appEl.querySelectorAll('[data-hreopen]').forEach((btn) => {
+      btn.onclick = () => {
+        const id = btn.dataset.hreopen;
+        const ev = state.dividendEvents.find((e) => e.id === id);
+        if (ev && ev.status === 'confirmed' && !window.confirm('撤销后将移除关联的到账记录，公告回到待确认列表并可重新核算。确定继续吗？')) return;
+        repo.reopenDividendEvent(id);
+        delete ui.divRecalcEdits[id];
+        delete ui.divPendingEdits[id];
+        showToast(ev && ev.status === 'confirmed' ? '已撤销，可重新确认入账' : '已恢复到待确认');
+        render();
+      };
+    });
+
     appEl.querySelectorAll('[data-pamt]').forEach((inp) => {
       inp.oninput = () => {
         const id = inp.dataset.pamt;
@@ -1594,6 +1850,12 @@ function bindEvents(state) {
       };
     }
 
+    const formatImportToast = (prefix, res) => {
+      const parts = [`新增 ${res.addedCount} 条`, `待确认 ${res.pendingMatchedCount} 笔`];
+      if (res.recalcNeededCount > 0) parts.push(`需重算 ${res.recalcNeededCount} 笔`);
+      if (res.filteredZeroCount > 0) parts.push(`已隐藏无持仓 ${res.filteredZeroCount} 条`);
+      return `${prefix}${parts.join('，')}`;
+    };
     const pasteBtn = document.getElementById('div-paste-json');
     if (pasteBtn) pasteBtn.onclick = () => openPasteModal({
       title: '粘贴分红公告 JSON',
@@ -1602,7 +1864,7 @@ function bindEvents(state) {
       confirmText: '导入并核算',
       onSubmit: (txt) => {
         const res = repo.importDividendAnnouncementsJson(txt);
-        showToast(`新增 ${res.addedCount} 条，匹配 ${res.pendingMatchedCount} 笔`);
+        showToast(formatImportToast('', res));
       },
     });
     const goSetBtn = document.getElementById('div-go-settings');
@@ -1611,7 +1873,7 @@ function bindEvents(state) {
     if (fileBtn) fileBtn.onclick = () => pickJsonFile((txt) => {
       try {
         const res = repo.importDividendAnnouncementsJson(txt);
-        showToast(`新增 ${res.addedCount} 条，匹配 ${res.pendingMatchedCount} 笔`);
+        showToast(formatImportToast('', res));
         render();
       } catch (err) {
         showToast(err.message || '导入失败');
@@ -1620,19 +1882,25 @@ function bindEvents(state) {
 
     const syncBtn = document.getElementById('div-online-sync');
     if (syncBtn) syncBtn.onclick = async () => {
-      const targets = state.sources
-        .filter((s) => s.assetCode && s.assetType && s.assetType !== 'none')
-        .map((s) => `${s.assetType}:${s.assetCode}`);
+      const codedSources = state.sources.filter((s) => s.assetCode && s.assetType && s.assetType !== 'none');
+      const targets = codedSources.map((s) => `${s.assetType}:${s.assetCode}`);
       if (!targets.length) return showToast('请先给来源绑定基金/股票代码');
+      const codedIds = new Set(codedSources.map((s) => s.id));
+      const holdingDates = state.holdings
+        .filter((h) => codedIds.has(h.sourceId) && h.date)
+        .map((h) => h.date)
+        .sort();
+      const twoYearsAgo = addDays(todayStr(), -730);
+      const sinceParam = holdingDates.length && holdingDates[0] < twoYearsAgo ? `&since=${encodeURIComponent(holdingDates[0])}` : '';
       const base = state.settings.dividendProxyUrl.replace(/\/+$/, '');
       ui.isSyncing = true;
       render();
       try {
-        const res = await fetch(`${base}/dividends?targets=${encodeURIComponent(targets.join(','))}`);
+        const res = await fetch(`${base}/dividends?targets=${encodeURIComponent(targets.join(','))}${sinceParam}`);
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const text = await res.text();
         const info = repo.importDividendAnnouncementsJson(text);
-        showToast(`同步完成：新增 ${info.addedCount} 条，匹配 ${info.pendingMatchedCount} 笔`);
+        showToast(formatImportToast('同步完成：', info));
       } catch (err) {
         showToast(`同步失败：${err.message}`);
       } finally {

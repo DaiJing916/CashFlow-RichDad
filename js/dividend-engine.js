@@ -48,11 +48,12 @@ export function parseShares(input) {
   return rounded > 0 ? rounded : null;
 }
 
-export function getSharesAsOfDate(holdings = [], sourceId, recordDate) {
+export function getSharesAsOfDate(holdings = [], sourceId, recordDate, excludeDividendEventId = null) {
   if (!sourceId || !recordDate) return 0;
   let total = 0;
   for (const h of holdings) {
     if (!h || h.sourceId !== sourceId || h.date > recordDate) continue;
+    if (excludeDividendEventId && h.dividendEventId === excludeDividendEventId) continue;
     const shares = Number(h.shares) || 0;
     total += h.type === 'sell' ? -shares : shares;
   }
@@ -115,7 +116,9 @@ export function computeDividendPreview(event, source, holdings = []) {
     ? source.assetType
     : event && event.assetType) || 'none';
   const meta = getAssetTypeMeta(assetType);
-  const eligibleShares = sourceId ? getSharesAsOfDate(holdings, sourceId, event.recordDate) : 0;
+  const eligibleShares = sourceId
+    ? getSharesAsOfDate(holdings, sourceId, event.recordDate, event && event.id ? event.id : null)
+    : 0;
   const perShareYuan = roundPerShare(event.perShareYuan || 0);
   const estimatedAmountCents = Math.round(eligibleShares * perShareYuan * 100);
 
@@ -145,17 +148,68 @@ export function findMatchingSourceForEvent(event, sources = []) {
   return sources.find((s) => String(s.assetCode || '').toUpperCase() === code) || null;
 }
 
-export function matchPendingDividends({ dividendEvents = [], sources = [], holdings = [] } = {}) {
+function sortDividendMatchesDesc(list) {
+  return list.sort((a, b) => {
+    const pa = a.event.payDate || a.event.recordDate;
+    const pb = b.event.payDate || b.event.recordDate;
+    return pa !== pb ? pb.localeCompare(pa) : String(b.event.recordDate).localeCompare(String(a.event.recordDate));
+  });
+}
+
+export function matchPendingDividends({ dividendEvents = [], sources = [], holdings = [], includeZeroShares = false } = {}) {
   const results = [];
   for (const ev of dividendEvents) {
     if (!ev || ev.status !== 'pending') continue;
     const source = findMatchingSourceForEvent(ev, sources);
     if (!source) continue;
-    results.push({ event: ev, source, ...computeDividendPreview(ev, source, holdings) });
+    const preview = computeDividendPreview(ev, source, holdings);
+    if (!includeZeroShares && preview.eligibleShares <= 0) continue;
+    results.push({ event: ev, source, ...preview });
   }
-  return results.sort((a, b) => {
-    const pa = a.event.payDate || a.event.recordDate;
-    const pb = b.event.payDate || b.event.recordDate;
-    return pa !== pb ? pb.localeCompare(pa) : String(b.event.recordDate).localeCompare(String(a.event.recordDate));
-  });
+  return sortDividendMatchesDesc(results);
+}
+
+export function matchZeroSharePendingDividends({ dividendEvents = [], sources = [], holdings = [] } = {}) {
+  const results = [];
+  for (const ev of dividendEvents) {
+    if (!ev || ev.status !== 'pending') continue;
+    const source = findMatchingSourceForEvent(ev, sources);
+    if (!source) continue;
+    const preview = computeDividendPreview(ev, source, holdings);
+    if (preview.eligibleShares > 0) continue;
+    results.push({
+      event: ev,
+      source,
+      ...preview,
+      hasAnyHoldings: holdings.some((h) => h && h.sourceId === source.id),
+    });
+  }
+  return sortDividendMatchesDesc(results);
+}
+
+export function matchChangedConfirmedDividends({ dividendEvents = [], sources = [], holdings = [], records = [] } = {}) {
+  const results = [];
+  for (const ev of dividendEvents) {
+    if (!ev || ev.status !== 'confirmed') continue;
+    const source = findMatchingSourceForEvent(ev, sources);
+    if (!source) continue;
+    const record = records.find((r) => r && (r.id === ev.confirmedRecordId || r.dividendEventId === ev.id));
+    if (!record) continue;
+    const preview = computeDividendPreview(ev, source, holdings);
+    const hasSnapshot = ev.confirmedShares !== null && ev.confirmedShares !== undefined;
+    const drifted = hasSnapshot
+      ? roundShares(ev.confirmedShares) !== roundShares(preview.eligibleShares)
+      : Math.abs(preview.estimatedAmountCents - record.amountCents) >= 1;
+    if (!drifted) continue;
+    results.push({
+      event: ev,
+      source,
+      record,
+      ...preview,
+      previousShares: hasSnapshot ? roundShares(ev.confirmedShares) : null,
+      previousAmountCents: record.amountCents,
+      diffAmountCents: preview.estimatedAmountCents - record.amountCents,
+    });
+  }
+  return sortDividendMatchesDesc(results);
 }
