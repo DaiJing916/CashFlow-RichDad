@@ -39,7 +39,7 @@ import {
 import { renderBarChart, renderDonutChart } from './charts.js';
 import { openCalendarModal } from './calendar.js';
 
-const APP_VERSION = 'v6';
+const APP_VERSION = 'v7';
 const SHORT_TIER = { basic: '基础生存', comfort: '舒适生活', ideal: '理想自由' };
 const HOLDING_LABELS = { buy: '买入/加仓', reinvest: '红利再投', sell: '卖出/减仓' };
 
@@ -737,13 +737,6 @@ function renderTabbar() {
   `;
 }
 
-function isDemoState(state) {
-  return (
-    state.sources.some((s) => String(s.id || '').startsWith('demo_src_')) ||
-    state.records.some((r) => String(r.id || '').startsWith('demo_rec_'))
-  );
-}
-
 // --- Views ---
 function renderDashboard(state) {
   const { sources, records, categories, goals, settings } = state;
@@ -755,7 +748,6 @@ function renderDashboard(state) {
   const catMap = new Map(categories.map((c) => [c.id, c]));
   const recent = repo.listRecords({ limit: 5 });
   const isEmpty = sources.length === 0 && records.length === 0;
-  const isDemo = isDemoState(state);
   const trailingLabel = summary.elapsedMonths > 0 && summary.elapsedMonths < 12 ? `近${summary.elapsedMonths}月均` : '近12月均';
   const showInstallTip = !isStandaloneMode() && !settings.hideInstallTip;
 
@@ -769,13 +761,6 @@ function renderDashboard(state) {
         <button type="button" class="privacy-btn" id="dash-privacy">${masked ? '🙈 已隐藏' : '👁 隐私'}</button>
       </div>
 
-      ${isDemo ? `
-        <div class="install-tip" style="background:#FBF4E4;border-color:#E3C987;color:#7D5B14">
-          <span>🧪 当前正在预览示例数据</span>
-          <button type="button" class="pill pill-danger" id="dash-clear-demo" style="padding:4px 10px;font-size:11.5px">一键清空</button>
-        </div>
-      ` : ''}
-
       ${showInstallTip ? `
         <div class="install-tip">
           <span>📲 点击浏览器「分享 → 添加到主屏幕」，变身独立桌面 App</span>
@@ -788,10 +773,7 @@ function renderDashboard(state) {
           <div class="onboarding-badge">富爸爸自由启航</div>
           <div class="onboarding-title">开始记录你的第一笔被动收入</div>
           <div class="onboarding-desc">纯本地存储，零费用、零账号、永不过期。先添加股息、利息、房租等来源，实时追踪脱离“老鼠赛跑”进度。</div>
-          <div class="stack-sm">
-            <button type="button" class="btn-primary" id="onboard-add-src">添加第一个收入来源</button>
-            <button type="button" class="btn-secondary" id="onboard-demo">加载 18 个月示例数据预览</button>
-          </div>
+          <button type="button" class="btn-primary" id="onboard-add-src">添加第一个收入来源</button>
         </div>
       ` : ''}
 
@@ -1399,7 +1381,7 @@ function renderStats(state) {
           <div class="empty-desc">记下第一笔被动收入后，趋势柱状图、占比环图、年度同比和里程碑墙都会自动生成。</div>
           ${hasSources
             ? `<button type="button" class="btn-primary" id="stats-add-rec">+ 记第一笔被动收入</button>`
-            : `<button type="button" class="btn-secondary" id="stats-demo">加载 18 个月示例数据预览</button>`}
+            : `<button type="button" class="btn-primary" id="stats-add-src">+ 添加第一个收入来源</button>`}
         </div>
       </div>
     `;
@@ -1562,11 +1544,8 @@ function renderSettings(state) {
       </div>
 
       <div class="card">
-        <div class="section-title" style="margin-bottom:10px">示例数据与重置</div>
-        <div class="stack-sm">
-          <button type="button" class="btn-gold" id="set-demo">加载 18 个月示例数据</button>
-          <button type="button" class="btn-danger-soft" id="set-clear">清空全部本地数据</button>
-        </div>
+        <div class="section-title" style="margin-bottom:10px">数据重置</div>
+        <button type="button" class="btn-danger-soft" id="set-clear">清空全部本地数据</button>
       </div>
 
       <div class="app-footer">
@@ -1619,22 +1598,8 @@ function bindEvents(state) {
   if (dp) dp.onclick = () => { repo.updateSettings({ privacyMode: !state.settings.privacyMode }); render(); };
   const closeTip = document.getElementById('close-install-tip');
   if (closeTip) closeTip.onclick = () => { repo.updateSettings({ hideInstallTip: true }); render(); };
-  const clearDemoBtn = document.getElementById('dash-clear-demo');
-  if (clearDemoBtn) clearDemoBtn.onclick = () => {
-    if (!window.confirm('确定清空全部示例数据，从空白账本开始吗？')) return;
-    repo.clearAllData();
-    showToast('已清空示例数据');
-    render();
-  };
   const oAdd = document.getElementById('onboard-add-src');
   if (oAdd) oAdd.onclick = () => openSourceForm();
-  const oDemo = document.getElementById('onboard-demo');
-  if (oDemo) oDemo.onclick = () => {
-    if (!window.confirm('将载入 18 个月演示数据（含模拟来源与记录），可随时在首页顶部或「我的」一键清空。确定加载吗？')) return;
-    const r = repo.loadDemoData();
-    showToast(`已加载 ${r.sourceCount} 个示例来源`);
-    render();
-  };
   appEl.querySelectorAll('[data-tier]').forEach((b) => {
     b.onclick = () => { repo.updateSettings({ activeGoalTierId: b.dataset.tier }); render(); };
   });
@@ -1929,13 +1894,8 @@ function bindEvents(state) {
   if (stp) stp.onclick = () => { repo.updateSettings({ privacyMode: !state.settings.privacyMode }); render(); };
   const stAddRec = document.getElementById('stats-add-rec');
   if (stAddRec) stAddRec.onclick = () => openRecordForm();
-  const stDemo = document.getElementById('stats-demo');
-  if (stDemo) stDemo.onclick = () => {
-    if (!window.confirm('将载入 18 个月演示数据（含模拟来源与记录），可随时在「我的」一键清空。确定加载吗？')) return;
-    repo.loadDemoData();
-    showToast('已加载示例数据');
-    render();
-  };
+  const stAddSrc = document.getElementById('stats-add-src');
+  if (stAddSrc) stAddSrc.onclick = () => openSourceForm();
   appEl.querySelectorAll('[data-bdmode]').forEach((b) => { b.onclick = () => { ui.statsBdMode = b.dataset.bdmode; render(); }; });
   appEl.querySelectorAll('[data-bdscope]').forEach((b) => { b.onclick = () => { ui.statsBdScope = b.dataset.bdscope; render(); }; });
   appEl.querySelectorAll('[data-syear]').forEach((b) => { b.onclick = () => { ui.statsYear = Number(b.dataset.syear); render(); }; });
@@ -2011,13 +1971,6 @@ function bindEvents(state) {
     e.preventDefault();
     repo.updateSettings({ dividendProxyUrl: pxForm.proxyUrl.value.trim() });
     showToast('代理地址已保存');
-    render();
-  };
-  const sDemo = document.getElementById('set-demo');
-  if (sDemo) sDemo.onclick = () => {
-    if ((state.sources.length || state.records.length) && !window.confirm('加载示例数据将覆盖当前数据，确定继续吗？')) return;
-    const r = repo.loadDemoData();
-    showToast(`已加载 ${r.recordCount} 笔示例`);
     render();
   };
   const sClear = document.getElementById('set-clear');
