@@ -234,11 +234,14 @@ function openSourceForm({ id = null, onSaved } = {}) {
   let name = existing ? existing.name : '';
   let assetCode = existing ? existing.assetCode || '' : '';
   let principal = existing && existing.principalCents ? centsToYuanInput(existing.principalCents) : '';
+  let initialShares = '';
+  let initialBuyDate = todayStr();
   let note = existing ? existing.note || '' : '';
 
   const renderForm = () => {
     const cats = repo.listCategories();
     const hasHoldings = existing ? repo.listHoldings(existing.id).length > 0 : false;
+    const typeUnit = getAssetTypeMeta(assetType).unit;
     openModal(`
       <div class="modal-header">
         <div class="modal-title">${existing ? '编辑收入来源' : '新增收入来源'}</div>
@@ -268,7 +271,24 @@ function openSourceForm({ id = null, onSaved } = {}) {
           <div class="form-group">
             <div class="form-label"><span>证券/基金代码（选填）</span><span style="font-weight:400;color:var(--text-muted);font-size:11px">510880 / 110022 / 600036</span></div>
             <input class="form-input num-tabular" name="assetCode" maxlength="12" placeholder="绑定代码后可批量匹配分红公告" value="${esc(assetCode)}" />
+            ${existing ? `<div class="form-hint">买入/加仓日期与份额请在「来源详情 → 持仓变动」中管理。</div>` : ''}
           </div>
+          ${!existing ? `
+            <div class="grid-2 form-group">
+              <div>
+                <div class="form-label">初始持有${typeUnit}数（选填）</div>
+                <input class="form-input num-tabular" type="number" step="0.0001" inputmode="decimal" name="initialShares" placeholder="例如：1000" value="${esc(initialShares)}" />
+              </div>
+              <div>
+                <div class="form-label">购买确认日期</div>
+                <button type="button" class="picker-field num-tabular" id="sf-buy-date" style="height:42px;font-size:13.5px">
+                  <span>${esc(initialBuyDate)}</span>
+                  <span style="font-size:12px;color:var(--primary)">▾</span>
+                </button>
+              </div>
+            </div>
+            <div class="form-hint" style="margin:-8px 0 12px">分红按「权益登记日当天持有份额 × 每份派现」计算；后续加仓可在来源详情页继续记。</div>
+          ` : ''}
         ` : ''}
         <div class="form-group">
           <div class="form-label"><span>投入本金（选填）</span><span style="font-weight:400;color:var(--text-muted);font-size:11px">${hasHoldings ? '已有持仓流水优先按流水汇总' : '人民币 ¥'}</span></div>
@@ -302,6 +322,7 @@ function openSourceForm({ id = null, onSaved } = {}) {
           principal = form.principal.value;
           note = form.note.value;
           if (form.assetCode) assetCode = form.assetCode.value;
+          if (form.initialShares) initialShares = form.initialShares.value;
           status = box.querySelector('#sf-status').checked ? 'active' : 'archived';
         };
         box.querySelectorAll('[data-close]').forEach((b) => (b.onclick = closeModal));
@@ -311,6 +332,13 @@ function openSourceForm({ id = null, onSaved } = {}) {
         box.querySelectorAll('[data-atype]').forEach((b) => {
           b.onclick = () => { capture(); assetType = b.dataset.atype; renderForm(); };
         });
+        const buyDateBtn = box.querySelector('#sf-buy-date');
+        if (buyDateBtn) {
+          buyDateBtn.onclick = () => {
+            capture();
+            openCalendarModal({ value: initialBuyDate, onSelect: (d) => { initialBuyDate = d; renderForm(); } });
+          };
+        }
         box.querySelector('#sf-add-cat').onclick = () => {
           capture();
           openAddCategoryModal((cat) => { categoryId = cat.id; renderForm(); });
@@ -324,6 +352,11 @@ function openSourceForm({ id = null, onSaved } = {}) {
             principalCents = yuanToCents(principal, { allowZero: false });
             if (principalCents === null) return showToast('请输入有效本金金额');
           }
+          let parsedInitialShares = 0;
+          if (!existing && assetType !== 'none' && initialShares.trim()) {
+            parsedInitialShares = parseShares(initialShares);
+            if (!parsedInitialShares) return showToast('请输入大于 0 的初始份额/股数');
+          }
           try {
             const saved = repo.saveSource({
               id: existing ? existing.id : undefined,
@@ -335,8 +368,18 @@ function openSourceForm({ id = null, onSaved } = {}) {
               status,
               note,
             });
+            if (!existing && parsedInitialShares > 0) {
+              repo.saveHolding({
+                sourceId: saved.id,
+                type: 'buy',
+                shares: parsedInitialShares,
+                costCents: principalCents,
+                date: initialBuyDate,
+                note: '建仓/初始持仓',
+              });
+            }
             closeModal();
-            showToast(existing ? '已保存' : '已添加来源');
+            showToast(existing ? '已保存' : parsedInitialShares > 0 ? '已添加来源并记录初始持仓' : '已添加来源');
             if (onSaved) onSaved(saved); else render();
           } catch (err) {
             showToast(err.message || '保存失败');
@@ -597,6 +640,13 @@ function renderTabbar() {
   `;
 }
 
+function isDemoState(state) {
+  return (
+    state.sources.some((s) => String(s.id || '').startsWith('demo_src_')) ||
+    state.records.some((r) => String(r.id || '').startsWith('demo_rec_'))
+  );
+}
+
 // --- Views ---
 function renderDashboard(state) {
   const { sources, records, holdings, dividendEvents, categories, goals, settings } = state;
@@ -607,6 +657,7 @@ function renderDashboard(state) {
   const catMap = new Map(categories.map((c) => [c.id, c]));
   const recent = repo.listRecords({ limit: 5 });
   const isEmpty = sources.length === 0 && records.length === 0;
+  const isDemo = isDemoState(state);
   const trailingLabel = summary.elapsedMonths > 0 && summary.elapsedMonths < 12 ? `近${summary.elapsedMonths}月均` : '近12月均';
   const showInstallTip = !isStandaloneMode() && !settings.hideInstallTip;
 
@@ -619,6 +670,13 @@ function renderDashboard(state) {
         </div>
         <button type="button" class="privacy-btn" id="dash-privacy">${masked ? '🙈 已隐藏' : '👁 隐私'}</button>
       </div>
+
+      ${isDemo ? `
+        <div class="install-tip" style="background:#FBF4E4;border-color:#E3C987;color:#7D5B14">
+          <span>🧪 当前正在预览示例数据</span>
+          <button type="button" class="pill pill-danger" id="dash-clear-demo" style="padding:4px 10px;font-size:11.5px">一键清空</button>
+        </div>
+      ` : ''}
 
       ${showInstallTip ? `
         <div class="install-tip">
@@ -1072,7 +1130,7 @@ function renderDividendCenter(state) {
               </div>
             </div>
           `;
-        }).join('') : `<div class="mini-empty">暂无待确认的分红公告。可在下方录入一条，或导入脚本抓取的 JSON。</div>`}
+        }).join('') : `<div class="mini-empty">暂无待确认的分红公告。可在下方录入一条公告自动算钱，或配置线上同步自动获取。</div>`}
       </div>
 
       <div class="card">
@@ -1109,17 +1167,17 @@ function renderDividendCenter(state) {
       </div>
 
       <div class="card">
-        <div class="section-title" style="margin-bottom:8px">零成本批量同步公告</div>
+        <div class="section-title" style="margin-bottom:8px">线上同步与公告导入</div>
         ${proxyUrl ? `
-          <div class="form-hint" style="margin:0 0 10px">已配置免费 Cloudflare Worker 代理，可一键线上拉取全部绑定代码的分红公告。</div>
-          <button type="button" class="btn-primary" id="div-online-sync" style="margin-bottom:10px" ${ui.isSyncing ? 'disabled' : ''}>${ui.isSyncing ? '正在同步...' : '⚡ 一键线上同步最新分红'}</button>
+          <div class="form-hint" style="margin:0 0 10px">已配置免费线上同步地址，可一键拉取全部绑定代码的分红公告。</div>
+          <button type="button" class="btn-primary" id="div-online-sync" style="margin-bottom:10px" ${ui.isSyncing ? 'disabled' : ''}>${ui.isSyncing ? '正在同步...' : '⚡ 一键同步最新分红'}</button>
         ` : `
-          <div class="form-hint" style="margin:0 0 8px">在 Mac 运行免费脚本抓取东方财富/天天基金公开分红公告并导入（或在「我的」填入自建免费 Cloudflare Worker 地址实现手机一键同步）：</div>
-          <div class="code-box">node tools/fetch-dividends.js etf:510880 stock:600036 --copy</div>
+          <div class="form-hint" style="margin:0 0 10px">配置免费线上代理后，可在手机一键同步全部 ETF、场外基金与 A 股分红公告。</div>
+          <button type="button" class="btn-primary" id="div-go-settings" style="margin-bottom:10px">去「我的」配置同步地址</button>
         `}
         <div class="grid-2">
-          <button type="button" class="btn-secondary" id="div-paste-json">粘贴公告 JSON</button>
-          <button type="button" class="btn-outline" id="div-file-json">选择 JSON 文件</button>
+          <button type="button" class="btn-secondary btn-sm" id="div-paste-json">粘贴公告 JSON</button>
+          <button type="button" class="btn-outline btn-sm" id="div-file-json">导入 JSON 文件</button>
         </div>
       </div>
     </div>
@@ -1130,10 +1188,18 @@ function renderStats(state) {
   const { sources, records, categories, goals, settings } = state;
   const masked = Boolean(settings.privacyMode);
   if (!records.length) {
+    const hasSources = sources.length > 0;
     return `
       <div class="page-content">
         <div class="page-header"><div><div class="page-title">趋势与年度复盘</div><div class="page-sub">看见复利与现金流的每一次跃升</div></div><button type="button" class="privacy-btn" id="stats-privacy">${masked ? '🙈' : '👁'}</button></div>
-        <div class="card empty-state"><div class="empty-icon">📊</div><div class="empty-title">暂无统计数据</div><div class="empty-desc">记下第一笔被动收入后，趋势柱状图、占比环图、年度同比和里程碑墙都会自动生成。</div><button type="button" class="btn-secondary" id="stats-demo">加载 18 个月示例数据预览</button></div>
+        <div class="card empty-state">
+          <div class="empty-icon">📊</div>
+          <div class="empty-title">暂无统计数据</div>
+          <div class="empty-desc">记下第一笔被动收入后，趋势柱状图、占比环图、年度同比和里程碑墙都会自动生成。</div>
+          ${hasSources
+            ? `<button type="button" class="btn-primary" id="stats-add-rec">+ 记第一笔被动收入</button>`
+            : `<button type="button" class="btn-secondary" id="stats-demo">加载 18 个月示例数据预览</button>`}
+        </div>
       </div>
     `;
   }
@@ -1276,7 +1342,7 @@ function renderSettings(state) {
 
       <div class="card">
         <div class="section-title" style="margin-bottom:6px">数据备份与迁移（JSON）</div>
-        <div class="form-hint" style="margin:0 0 12px">当前共有 ${sources.length} 个来源、${records.length} 笔收入、${holdings.length} 笔持仓。与微信小程序版 JSON 备份 <strong>100% 互通</strong>，可直接迁移！</div>
+        <div class="form-hint" style="margin:0 0 12px">当前共有 ${sources.length} 个来源、${records.length} 笔收入、${holdings.length} 笔持仓。建议定期下载备份文件存到手机「文件」或 iCloud，换机可随时一键恢复。</div>
         <div class="grid-2">
           <button type="button" class="btn-secondary btn-sm" id="set-dl-backup">下载备份文件</button>
           <button type="button" class="btn-outline btn-sm" id="set-copy-backup">复制备份 JSON</button>
@@ -1286,8 +1352,8 @@ function renderSettings(state) {
       </div>
 
       <div class="card">
-        <div class="section-title" style="margin-bottom:6px">可选：线上分红代理（永久 0 元）</div>
-        <div class="form-hint" style="margin:0 0 10px">如果你想在手机上点一下直接拉取东方财富分红公告，可把仓库 <code>pwa/cloudflare-worker/worker.js</code> 部署到免费 Cloudflare Workers，然后把地址填在这里：</div>
+        <div class="section-title" style="margin-bottom:6px">线上分红同步（免费 · 可选）</div>
+        <div class="form-hint" style="margin:0 0 10px">填入你的免费 Cloudflare Worker 地址后，即可在「分红核算」一键同步全部绑定代码的最新分红公告：</div>
         <form id="proxy-form" class="row-center" style="gap:8px">
           <input class="form-input flex-1" name="proxyUrl" placeholder="https://xxx.workers.dev" value="${esc(settings.dividendProxyUrl || '')}" style="height:38px;font-size:13px" />
           <button type="submit" class="btn-secondary btn-sm btn-auto">保存</button>
@@ -1349,10 +1415,22 @@ function bindEvents(state) {
   if (dp) dp.onclick = () => { repo.updateSettings({ privacyMode: !state.settings.privacyMode }); render(); };
   const closeTip = document.getElementById('close-install-tip');
   if (closeTip) closeTip.onclick = () => { repo.updateSettings({ hideInstallTip: true }); render(); };
+  const clearDemoBtn = document.getElementById('dash-clear-demo');
+  if (clearDemoBtn) clearDemoBtn.onclick = () => {
+    if (!window.confirm('确定清空全部示例数据，从空白账本开始吗？')) return;
+    repo.clearAllData();
+    showToast('已清空示例数据');
+    render();
+  };
   const oAdd = document.getElementById('onboard-add-src');
   if (oAdd) oAdd.onclick = () => openSourceForm();
   const oDemo = document.getElementById('onboard-demo');
-  if (oDemo) oDemo.onclick = () => { const r = repo.loadDemoData(); showToast(`已加载 ${r.sourceCount} 个来源`); render(); };
+  if (oDemo) oDemo.onclick = () => {
+    if (!window.confirm('将载入 18 个月演示数据（含模拟来源与记录），可随时在首页顶部或「我的」一键清空。确定加载吗？')) return;
+    const r = repo.loadDemoData();
+    showToast(`已加载 ${r.sourceCount} 个示例来源`);
+    render();
+  };
   appEl.querySelectorAll('[data-tier]').forEach((b) => {
     b.onclick = () => { repo.updateSettings({ activeGoalTierId: b.dataset.tier }); render(); };
   });
@@ -1520,13 +1598,15 @@ function bindEvents(state) {
     if (pasteBtn) pasteBtn.onclick = () => openPasteModal({
       title: '粘贴分红公告 JSON',
       tip: '会自动去重，并按你本地持仓份额核算金额。',
-      placeholder: '粘贴 tools/fetch-dividends.js 生成的 JSON...',
+      placeholder: '在此粘贴分红公告 JSON...',
       confirmText: '导入并核算',
       onSubmit: (txt) => {
         const res = repo.importDividendAnnouncementsJson(txt);
         showToast(`新增 ${res.addedCount} 条，匹配 ${res.pendingMatchedCount} 笔`);
       },
     });
+    const goSetBtn = document.getElementById('div-go-settings');
+    if (goSetBtn) goSetBtn.onclick = () => { ui.subView = null; ui.tab = 'settings'; render(); window.scrollTo(0, 0); };
     const fileBtn = document.getElementById('div-file-json');
     if (fileBtn) fileBtn.onclick = () => pickJsonFile((txt) => {
       try {
@@ -1565,8 +1645,15 @@ function bindEvents(state) {
   // Stats
   const stp = document.getElementById('stats-privacy');
   if (stp) stp.onclick = () => { repo.updateSettings({ privacyMode: !state.settings.privacyMode }); render(); };
+  const stAddRec = document.getElementById('stats-add-rec');
+  if (stAddRec) stAddRec.onclick = () => openRecordForm();
   const stDemo = document.getElementById('stats-demo');
-  if (stDemo) stDemo.onclick = () => { repo.loadDemoData(); showToast('已加载示例数据'); render(); };
+  if (stDemo) stDemo.onclick = () => {
+    if (!window.confirm('将载入 18 个月演示数据（含模拟来源与记录），可随时在「我的」一键清空。确定加载吗？')) return;
+    repo.loadDemoData();
+    showToast('已加载示例数据');
+    render();
+  };
   appEl.querySelectorAll('[data-bdmode]').forEach((b) => { b.onclick = () => { ui.statsBdMode = b.dataset.bdmode; render(); }; });
   appEl.querySelectorAll('[data-bdscope]').forEach((b) => { b.onclick = () => { ui.statsBdScope = b.dataset.bdscope; render(); }; });
   appEl.querySelectorAll('[data-syear]').forEach((b) => { b.onclick = () => { ui.statsYear = Number(b.dataset.syear); render(); }; });
@@ -1630,7 +1717,7 @@ function bindEvents(state) {
   if (pRes) pRes.onclick = () => openPasteModal({
     title: '粘贴 JSON 备份恢复',
     tip: '恢复将覆盖当前本机数据，建议先下载或复制一份现有备份。',
-    placeholder: '粘贴小程序或 PWA 导出的完整备份 JSON...',
+    placeholder: '在此粘贴完整备份 JSON...',
     confirmText: '立即恢复',
     onSubmit: (txt) => {
       const info = repo.importBackupJson(txt);
