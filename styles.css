@@ -604,9 +604,10 @@ button {
 }
 
 .kpi-value {
-  font-size: 15px;
+  font-size: clamp(11.5px, 3.6vw, 15px);
   font-weight: 700;
   color: var(--text-main);
+  white-space: nowrap;
 }
 
 /* Pending Banner */
@@ -741,7 +742,7 @@ button {
 }
 
 .summary-label { font-size: 11px; color: rgba(255, 255, 255, 0.72); margin-bottom: 3px; }
-.summary-val { font-size: 15px; font-weight: 700; }
+.summary-val { font-size: clamp(11.5px, 3.5vw, 15px); font-weight: 700; white-space: nowrap; }
 
 .summary-bar-bottom {
   margin-top: 11px;
@@ -782,7 +783,7 @@ button {
 }
 
 .metric-label { font-size: 10.5px; color: var(--text-muted); margin-bottom: 2px; }
-.metric-val { font-size: 13.5px; font-weight: 700; color: var(--text-main); }
+.metric-val { font-size: clamp(11px, 3.2vw, 13.5px); font-weight: 700; color: var(--text-main); white-space: nowrap; }
 .metric-val-primary { color: var(--primary); }
 
 .roi-panel {
@@ -868,7 +869,7 @@ button {
 }
 
 .donut-center-label { font-size: 11px; color: var(--text-muted); }
-.donut-center-value { font-size: 17px; font-weight: 700; color: var(--text-main); margin-top: 2px; }
+.donut-center-value { font-size: clamp(12.5px, 3.8vw, 17px); font-weight: 700; color: var(--text-main); margin-top: 2px; white-space: nowrap; }
 
 .legend-list { width: 100%; }
 .legend-row {
@@ -946,7 +947,7 @@ button {
 }
 
 .yk-label { font-size: 10.5px; color: var(--text-muted); margin-bottom: 3px; }
-.yk-val { font-size: 13.5px; font-weight: 700; }
+.yk-val { font-size: clamp(11px, 3.2vw, 13.5px); font-weight: 700; white-space: nowrap; }
 .yoy-up { color: var(--primary); }
 .yoy-down { color: var(--danger); }
 .yoy-muted { color: var(--text-muted); font-size: 11.5px; }

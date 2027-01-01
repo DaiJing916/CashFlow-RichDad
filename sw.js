@@ -1,4 +1,4 @@
-const CACHE_NAME = 'sleep-freedom-pwa-v5';
+const CACHE_NAME = 'sleep-freedom-pwa-v6';
 
 const PRECACHE_ASSETS = [
   './',

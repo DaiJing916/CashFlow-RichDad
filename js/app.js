@@ -39,7 +39,7 @@ import {
 import { renderBarChart, renderDonutChart } from './charts.js';
 import { openCalendarModal } from './calendar.js';
 
-const APP_VERSION = 'v5';
+const APP_VERSION = 'v6';
 const SHORT_TIER = { basic: '基础生存', comfort: '舒适生活', ideal: '理想自由' };
 const HOLDING_LABELS = { buy: '买入/加仓', reinvest: '红利再投', sell: '卖出/减仓' };
 
@@ -820,17 +820,17 @@ function renderDashboard(state) {
         </div>
         <div class="hero-footer">
           ${summary.reached
-            ? `🎉 恭喜！已跨过「${esc(summary.activeGoal.name)}」，盈余 ${formatCurrency(summary.surplusCents, { masked, showDecimals: false })}/月`
-            : `距离「${esc(summary.activeGoal.name)}」还差 ${formatCurrency(summary.remainingCents, { masked, showDecimals: false })}/月`}
+            ? `🎉 恭喜！已跨过「${esc(summary.activeGoal.name)}」，盈余 ${formatCurrency(summary.surplusCents, { masked, showDecimals: true })}/月`
+            : `距离「${esc(summary.activeGoal.name)}」还差 ${formatCurrency(summary.remainingCents, { masked, showDecimals: true })}/月`}
         </div>
       </div>
 
       <div class="kpi-strip">
-        <div class="kpi-item"><div class="kpi-label">本月到账</div><div class="kpi-value num-tabular">${formatCurrency(summary.currentMonthCents, { masked, compact: true, showDecimals: false })}</div></div>
+        <div class="kpi-item"><div class="kpi-label">本月到账</div><div class="kpi-value num-tabular">${formatCurrency(summary.currentMonthCents, { masked, showDecimals: true })}</div></div>
         <div class="kpi-divider"></div>
-        <div class="kpi-item"><div class="kpi-label">今年累计</div><div class="kpi-value num-tabular">${formatCurrency(summary.currentYearCents, { masked, compact: true, showDecimals: false })}</div></div>
+        <div class="kpi-item"><div class="kpi-label">今年累计</div><div class="kpi-value num-tabular">${formatCurrency(summary.currentYearCents, { masked, showDecimals: true })}</div></div>
         <div class="kpi-divider"></div>
-        <div class="kpi-item"><div class="kpi-label">历史总计</div><div class="kpi-value num-tabular">${formatCurrency(summary.totalAllTimeCents, { masked, compact: true, showDecimals: false })}</div></div>
+        <div class="kpi-item"><div class="kpi-label">历史总计</div><div class="kpi-value num-tabular">${formatCurrency(summary.totalAllTimeCents, { masked, showDecimals: true })}</div></div>
       </div>
 
       ${pendingCount > 0 ? `
@@ -921,12 +921,12 @@ function renderSources(state) {
       <div class="summary-hero">
         <div class="summary-grid num-tabular">
           <div><div class="summary-label">启用中来源</div><div class="summary-val">${summary.activeCount} 个</div></div>
-          <div><div class="summary-label">累计产出</div><div class="summary-val">${formatCurrency(summary.totalEarnedCents, { masked, compact: true, showDecimals: false })}</div></div>
-          <div><div class="summary-label">近12月产出</div><div class="summary-val">${formatCurrency(summary.totalTrailing12Cents, { masked, compact: true, showDecimals: false })}</div></div>
+          <div><div class="summary-label">累计产出</div><div class="summary-val">${formatCurrency(summary.totalEarnedCents, { masked, showDecimals: true })}</div></div>
+          <div><div class="summary-label">近12月产出</div><div class="summary-val">${formatCurrency(summary.totalTrailing12Cents, { masked, showDecimals: true })}</div></div>
         </div>
         ${summary.totalPrincipalCents > 0 ? `
           <div class="row-between summary-bar-bottom num-tabular">
-            <span style="opacity:.82">已记录投入本金 ${formatCurrency(summary.totalPrincipalCents, { masked, compact: true, showDecimals: false })}</span>
+            <span style="opacity:.82">已记录投入本金 ${formatCurrency(summary.totalPrincipalCents, { masked, showDecimals: true })}</span>
             <span style="color:#F2D794;font-weight:700">综合年化 ${formatPercent(summary.weightedYield || 0, { decimals: 2, masked })}</span>
           </div>
         ` : ''}
@@ -965,14 +965,14 @@ function renderSources(state) {
             <div class="source-name">${esc(item.name)}</div>
             ${subtitle ? `<div class="source-note ellipsis">${esc(subtitle)}</div>` : ''}
             <div class="source-metrics num-tabular">
-              <div><div class="metric-label">累计产出</div><div class="metric-val metric-val-primary">${formatCurrency(item.totalCents, { masked, compact: true, showDecimals: false })}</div></div>
-              <div><div class="metric-label">近12个月</div><div class="metric-val">${formatCurrency(item.trailing12Cents, { masked, compact: true, showDecimals: false })}</div></div>
+              <div><div class="metric-label">累计产出</div><div class="metric-val metric-val-primary">${formatCurrency(item.totalCents, { masked, showDecimals: true })}</div></div>
+              <div><div class="metric-label">近12个月</div><div class="metric-val">${formatCurrency(item.trailing12Cents, { masked, showDecimals: true })}</div></div>
               <div><div class="metric-label">记录笔数</div><div class="metric-val">${item.recordCount} 笔</div></div>
             </div>
             ${item.hasPrincipal ? `
               <div class="roi-panel num-tabular">
                 <div class="row-between roi-top">
-                  <span style="color:#6B5C3E">本金 ${formatCurrency(item.principalCents, { masked, compact: true, showDecimals: false })}</span>
+                  <span style="color:#6B5C3E">本金 ${formatCurrency(item.principalCents, { masked, showDecimals: true })}</span>
                   <span class="roi-yield">年化 ${formatPercent(item.annualizedYield || 0, { decimals: 2, masked })}</span>
                 </div>
                 <div class="payback-track"><div class="payback-fill" style="width:${item.paybackBarPct}%"></div></div>
@@ -1030,8 +1030,8 @@ function renderSourceDetail(state) {
         <div style="font-size:21px;font-weight:700;margin-top:12px">${esc(found.name)}</div>
         ${found.note ? `<div style="font-size:12.5px;opacity:.8;margin-top:4px">${esc(found.note)}</div>` : ''}
         <div class="summary-grid num-tabular" style="background:rgba(255,255,255,.1);border-radius:12px;padding:11px 6px;margin-top:14px">
-          <div><div class="summary-label">累计产出</div><div class="summary-val">${formatCurrency(found.totalCents, { masked, showDecimals: false })}</div></div>
-          <div><div class="summary-label">近12个月</div><div class="summary-val">${formatCurrency(found.trailing12Cents, { masked, showDecimals: false })}</div></div>
+          <div><div class="summary-label">累计产出</div><div class="summary-val">${formatCurrency(found.totalCents, { masked, showDecimals: true })}</div></div>
+          <div><div class="summary-label">近12个月</div><div class="summary-val">${formatCurrency(found.trailing12Cents, { masked, showDecimals: true })}</div></div>
           <div><div class="summary-label">到账次数</div><div class="summary-val">${found.recordCount} 笔</div></div>
         </div>
         ${showHoldings ? `
@@ -1043,7 +1043,7 @@ function renderSourceDetail(state) {
         ${found.hasPrincipal ? `
           <div style="margin-top:12px;padding-top:10px;border-top:1px solid rgba(255,255,255,.15)">
             <div class="row-between num-tabular" style="font-size:12px;margin-bottom:6px">
-              <span style="opacity:.86">本金 ${formatCurrency(found.principalCents, { masked, showDecimals: false })}${found.principalFromHoldings ? '（流水汇总）' : ''}</span>
+              <span style="opacity:.86">本金 ${formatCurrency(found.principalCents, { masked, showDecimals: true })}${found.principalFromHoldings ? '（流水汇总）' : ''}</span>
               <span style="color:#F2D794;font-weight:700">年化 ${formatPercent(found.annualizedYield || 0, { decimals: 2, masked })}</span>
             </div>
             <div class="progress-track" style="height:6px;margin-bottom:4px"><div class="progress-fill" style="width:${found.paybackBarPct}%"></div></div>
@@ -1098,7 +1098,7 @@ function renderSourceDetail(state) {
             <button type="button" class="record-row" data-edit-hld="${h.id}">
               <div class="flex-1">
                 <div class="row-center"><span class="holding-type-pill ${h.type === 'sell' ? 'h-sell' : h.type === 'reinvest' ? 'h-reinvest' : 'h-buy'}">${HOLDING_LABELS[h.type]}</span><span class="record-title num-tabular">${h.date}</span></div>
-                <div class="record-meta ellipsis">${h.costCents > 0 ? '成交 ' + formatCurrency(h.costCents, { masked, showDecimals: false }) : '未填成交金额'}${h.note ? ' · ' + esc(h.note) : ''}</div>
+                <div class="record-meta ellipsis">${h.costCents > 0 ? '成交 ' + formatCurrency(h.costCents, { masked, showDecimals: true }) : '未填成交金额'}${h.note ? ' · ' + esc(h.note) : ''}</div>
               </div>
               <span class="num-tabular ${h.type === 'sell' ? 'shares-neg' : 'shares-pos'}">${masked ? '***' : (h.type === 'sell' ? '-' : '+') + formatShares(h.shares) + ' ' + typeMeta.unit}</span>
             </button>
@@ -1423,8 +1423,8 @@ function renderStats(state) {
 
       <div class="card">
         <div class="section-header">
-          <div><div class="section-title">近 12 个月趋势</div><div class="section-subtitle num-tabular">合计 ${formatCurrency(trend.totalCents, { masked, showDecimals: false })}</div></div>
-          <span class="pill pill-gold num-tabular">${selBar.fullLabel} · ${formatCurrency(selBar.totalCents, { masked, showDecimals: false })}</span>
+          <div><div class="section-title">近 12 个月趋势</div><div class="section-subtitle num-tabular">合计 ${formatCurrency(trend.totalCents, { masked, showDecimals: true })}</div></div>
+          <span class="pill pill-gold num-tabular">${selBar.fullLabel} · ${formatCurrency(selBar.totalCents, { masked, showDecimals: true })}</span>
         </div>
         <canvas id="bar-canvas" class="bar-canvas"></canvas>
         <div class="form-hint" style="text-align:center">点击柱子切换查看月份 · 当月共 ${selBar.count} 笔到账</div>
@@ -1448,14 +1448,14 @@ function renderStats(state) {
               <canvas id="donut-canvas" class="donut-canvas"></canvas>
               <div class="donut-center">
                 <span class="donut-center-label">${bdScopeYear === 'all' ? '历史合计' : `${bdScopeYear} 年`}</span>
-                <span class="donut-center-value num-tabular">${formatCurrency(bd.totalCents, { masked, compact: bd.totalCents >= 10000000, showDecimals: false })}</span>
+                <span class="donut-center-value num-tabular">${formatCurrency(bd.totalCents, { masked, showDecimals: true })}</span>
               </div>
             </div>
             <div class="legend-list">
               ${bd.items.map((it) => `
                 <div class="legend-row">
                   <div class="row-center flex-1" style="gap:8px"><span class="color-dot" style="background:${it.color}"></span><span class="ellipsis">${esc(it.name)}</span></div>
-                  <div class="row-center num-tabular"><span class="legend-pct">${formatPercent(it.ratio, { decimals: 1 })}</span><span class="legend-amt">${formatCurrency(it.amountCents, { masked, showDecimals: false })}</span></div>
+                  <div class="row-center num-tabular"><span class="legend-pct">${formatPercent(it.ratio, { decimals: 1 })}</span><span class="legend-amt">${formatCurrency(it.amountCents, { masked, showDecimals: true })}</span></div>
                 </div>
               `).join('')}
             </div>
@@ -1469,11 +1469,11 @@ function renderStats(state) {
           ${yr.availableYears.map((y) => `<button type="button" class="filter-chip ${y === yr.selectedYear ? 'filter-chip-active' : ''}" data-syear="${y}">${y} 年</button>`).join('')}
         </div>
         <div class="yearly-kpi-grid num-tabular">
-          <div class="yk-box"><div class="yk-label">${yr.selectedYear} 年累计</div><div class="yk-val">${formatCurrency(yr.totalCents, { masked, compact: true, showDecimals: false })}</div></div>
-          <div class="yk-box"><div class="yk-label">月均水平</div><div class="yk-val">${formatCurrency(yr.monthlyAvgCents, { masked, compact: true, showDecimals: false })}</div></div>
+          <div class="yk-box"><div class="yk-label">${yr.selectedYear} 年累计</div><div class="yk-val">${formatCurrency(yr.totalCents, { masked, showDecimals: true })}</div></div>
+          <div class="yk-box"><div class="yk-label">月均水平</div><div class="yk-val">${formatCurrency(yr.monthlyAvgCents, { masked, showDecimals: true })}</div></div>
           <div class="yk-box"><div class="yk-label">较 ${yr.prevYear} 同比</div><div class="yk-val ${yoyCls}">${yoyText}</div></div>
         </div>
-        ${yr.peakMonth ? `<div class="peak-strip row-between num-tabular"><span>年度最高月份</span><strong style="color:#9A721E">${yr.peakMonth.label}（${formatCurrency(yr.peakMonth.totalCents, { masked, showDecimals: false })}）</strong></div>` : ''}
+        ${yr.peakMonth ? `<div class="peak-strip row-between num-tabular"><span>年度最高月份</span><strong style="color:#9A721E">${yr.peakMonth.label}（${formatCurrency(yr.peakMonth.totalCents, { masked, showDecimals: true })}）</strong></div>` : ''}
         <div class="yoy-legend">
           <span><span class="yoy-swatch" style="background:var(--primary)"></span>${yr.selectedYear} 年</span>
           <span><span class="yoy-swatch" style="background:#D6D1C4"></span>${yr.prevYear} 年</span>
