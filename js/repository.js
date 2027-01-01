@@ -324,6 +324,11 @@ function divKey(ev) {
   return `${idPart}|${ev.recordDate}|${roundPerShare(ev.perShareYuan)}`;
 }
 
+function divDateKey(ev) {
+  const idPart = ev.assetCode ? `code:${String(ev.assetCode).toUpperCase()}` : `src:${ev.sourceId || ''}`;
+  return `${idPart}|${ev.recordDate}`;
+}
+
 export function saveDividendEvent(payload) {
   const state = getState();
   const recordDate = typeof payload.recordDate === 'string' ? payload.recordDate.trim() : '';
@@ -515,8 +520,13 @@ export function importDividendAnnouncementsJson(jsonString) {
   if (!rawItems) throw new Error('公告 JSON 缺少 items 数组');
 
   const state = getState();
-  const seen = new Set(state.dividendEvents.map(divKey));
+  const existingByDateKey = new Map();
+  state.dividendEvents.forEach((ev, idx) => {
+    existingByDateKey.set(divDateKey(ev), idx);
+  });
+  const seenPayloadKeys = new Set();
   let addedCount = 0;
+  let updatedCount = 0;
   let skippedCount = 0;
 
   for (const raw of rawItems) {
@@ -531,27 +541,53 @@ export function importDividendAnnouncementsJson(jsonString) {
       skippedCount += 1;
       continue;
     }
+    const displayScheme =
+      typeof raw.displayScheme === 'string' && raw.displayScheme.trim()
+        ? raw.displayScheme.trim().slice(0, 80)
+        : `每份派 ¥${perShareYuan}`;
+    const assetName = typeof raw.assetName === 'string' ? raw.assetName.trim().slice(0, 40) : '';
     const ev = {
       id: createId('div'),
       assetCode,
       assetType,
-      assetName: typeof raw.assetName === 'string' ? raw.assetName.trim().slice(0, 40) : '',
+      assetName,
       sourceId,
       recordDate,
       payDate,
       perShareYuan,
-      displayScheme:
-        typeof raw.displayScheme === 'string' && raw.displayScheme.trim()
-          ? raw.displayScheme.trim().slice(0, 80)
-          : `每份派 ¥${perShareYuan}`,
+      displayScheme,
       status: 'pending',
       confirmedRecordId: null,
       confirmedShares: null,
       createdAt: new Date().toISOString(),
     };
-    const key = divKey(ev);
-    if (seen.has(key)) { skippedCount += 1; continue; }
-    seen.add(key);
+    const dateKey = divDateKey(ev);
+    if (seenPayloadKeys.has(dateKey)) { skippedCount += 1; continue; }
+    seenPayloadKeys.add(dateKey);
+
+    if (existingByDateKey.has(dateKey)) {
+      const existingIdx = existingByDateKey.get(dateKey);
+      const existing = state.dividendEvents[existingIdx];
+      if (
+        roundPerShare(existing.perShareYuan) === perShareYuan &&
+        existing.displayScheme === displayScheme
+      ) {
+        skippedCount += 1;
+        continue;
+      }
+      state.dividendEvents[existingIdx] = {
+        ...existing,
+        perShareYuan,
+        payDate,
+        displayScheme,
+        assetName: assetName || existing.assetName,
+        confirmedShares: existing.status === 'confirmed' ? null : existing.confirmedShares,
+      };
+      updatedCount += 1;
+      continue;
+    }
+
+    existingByDateKey.set(dateKey, state.dividendEvents.length);
     state.dividendEvents.push(ev);
     addedCount += 1;
   }
@@ -573,7 +609,7 @@ export function importDividendAnnouncementsJson(jsonString) {
     holdings: saved.holdings,
     records: saved.records,
   }).length;
-  return { addedCount, skippedCount, pendingMatchedCount, filteredZeroCount, recalcNeededCount };
+  return { addedCount, updatedCount, skippedCount, pendingMatchedCount, filteredZeroCount, recalcNeededCount };
 }
 
 export function updateGoals(nextGoals) {

@@ -39,6 +39,7 @@ import {
 import { renderBarChart, renderDonutChart } from './charts.js';
 import { openCalendarModal } from './calendar.js';
 
+const APP_VERSION = 'v5';
 const SHORT_TIER = { basic: '基础生存', comfort: '舒适生活', ideal: '理想自由' };
 const HOLDING_LABELS = { buy: '买入/加仓', reinvest: '红利再投', sell: '卖出/减仓' };
 
@@ -1008,7 +1009,8 @@ function renderSourceDetail(state) {
   const hlds = repo.listHoldings(found.id);
   const showHoldings = found.assetType !== 'none' || found.hasHoldings;
   const activeTab = showHoldings ? ui.subView.tab || 'records' : 'records';
-  const pendingCount = getDividendActionCount(state, found.id).total;
+  const divActions = getDividendActionCount(state, found.id);
+  const pendingCount = divActions.total;
 
   return `
     <div class="sub-topbar">
@@ -1050,7 +1052,12 @@ function renderSourceDetail(state) {
         ` : ''}
       </div>
 
-      ${pendingCount > 0 ? `
+      ${divActions.changed > 0 ? `
+        <button type="button" class="pending-banner" id="sd-recalc-banner">
+          <div class="row-center flex-1"><span class="pb-icon">✨</span><div><div class="pb-title">持仓变动：${divActions.changed} 笔已确认分红需重算</div><div class="pb-sub">检测到历史持仓改动，点击核对并更新到账金额</div></div></div>
+          <span class="pb-link">去核对 ›</span>
+        </button>
+      ` : pendingCount > 0 ? `
         <button type="button" class="pending-banner" id="sd-open-div">
           <div class="row-center flex-1"><span class="pb-icon">✨</span><div><div class="pb-title">有 ${pendingCount} 笔分红公告待确认</div><div class="pb-sub">已按登记日持仓份额自动估算</div></div></div>
           <span class="pb-link">去核算 ›</span>
@@ -1562,7 +1569,10 @@ function renderSettings(state) {
         </div>
       </div>
 
-      <div class="app-footer">睡后自由 PWA v1.0 · 纯本地隐私优先 · 零成本永久可用</div>
+      <div class="app-footer">
+        <div>睡后自由 PWA ${APP_VERSION} · 纯本地隐私优先 · 零成本永久可用</div>
+        <button type="button" class="zero-hint-toggle" id="set-check-update" style="margin-top:6px">检查并刷新到最新版本</button>
+      </div>
     </div>
   `;
 }
@@ -1671,6 +1681,8 @@ function bindEvents(state) {
     if (sdDiv) sdDiv.onclick = () => { ui.subView = { name: 'dividend-center', sourceId: sid }; ui.divManualSourceId = sid; render(); window.scrollTo(0, 0); };
     const sdOpenDiv = document.getElementById('sd-open-div');
     if (sdOpenDiv) sdOpenDiv.onclick = () => { ui.subView = { name: 'dividend-center', sourceId: sid }; ui.divManualSourceId = sid; render(); window.scrollTo(0, 0); };
+    const sdRecalcBanner = document.getElementById('sd-recalc-banner');
+    if (sdRecalcBanner) sdRecalcBanner.onclick = () => { ui.subView = { name: 'dividend-center', sourceId: sid }; ui.divManualSourceId = sid; render(); window.scrollTo(0, 0); };
     const sdEdit = document.getElementById('sd-edit');
     if (sdEdit) sdEdit.onclick = () => openSourceForm({ id: sid });
     const sdToggle = document.getElementById('sd-toggle');
@@ -1851,7 +1863,9 @@ function bindEvents(state) {
     }
 
     const formatImportToast = (prefix, res) => {
-      const parts = [`新增 ${res.addedCount} 条`, `待确认 ${res.pendingMatchedCount} 笔`];
+      const parts = [`新增 ${res.addedCount} 条`];
+      if (res.updatedCount > 0) parts.push(`修正 ${res.updatedCount} 条`);
+      parts.push(`待确认 ${res.pendingMatchedCount} 笔`);
       if (res.recalcNeededCount > 0) parts.push(`需重算 ${res.recalcNeededCount} 笔`);
       if (res.filteredZeroCount > 0) parts.push(`已隐藏无持仓 ${res.filteredZeroCount} 条`);
       return `${prefix}${parts.join('，')}`;
@@ -2013,6 +2027,23 @@ function bindEvents(state) {
     showToast('已清空');
     render();
   };
+  const checkUpdateBtn = document.getElementById('set-check-update');
+  if (checkUpdateBtn) checkUpdateBtn.onclick = async () => {
+    showToast('正在刷新到最新版本...');
+    try {
+      if ('serviceWorker' in navigator) {
+        const reg = await navigator.serviceWorker.getRegistration();
+        if (reg) await reg.update();
+      }
+      if ('caches' in window) {
+        const keys = await caches.keys();
+        await Promise.all(keys.map((k) => caches.delete(k)));
+      }
+    } catch {
+      // Ignore cache/sw errors and still reload
+    }
+    window.location.reload();
+  };
 }
 
 // Re-draw Canvas charts on window resize / orientation change
@@ -2020,10 +2051,16 @@ window.addEventListener('resize', () => {
   if (!ui.subView && ui.tab === 'stats') render();
 });
 
-// Register offline Service Worker
+// Register offline Service Worker (network-first with auto-update)
 if ('serviceWorker' in navigator) {
+  let swRefreshing = false;
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (swRefreshing) return;
+    swRefreshing = true;
+    window.location.reload();
+  });
   window.addEventListener('load', () => {
-    navigator.serviceWorker.register('./sw.js').catch(() => {});
+    navigator.serviceWorker.register('./sw.js').then((reg) => reg.update()).catch(() => {});
   });
 }
 
